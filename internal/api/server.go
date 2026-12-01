@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akaporn-katip/fake-omise/internal/omise"
@@ -54,6 +55,8 @@ type Server struct {
 	Config  Config
 	handler http.Handler
 	hooks   *webhook.Dispatcher
+	// idemMu serialises requests carrying an Idempotency-Key.
+	idemMu sync.Mutex
 }
 
 // New builds a Server over an existing store.
@@ -121,7 +124,7 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Fake-3DS, Omise-Version, Omise-Client-Version")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Fake-3DS, Omise-Version, Omise-Client-Version")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

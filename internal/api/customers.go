@@ -9,6 +9,12 @@ import (
 
 // createCustomer implements POST /customers.
 func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
+	key := idempotencyKey(r)
+	defer s.lockIdempotent(key)()
+	if s.replayCustomer(w, key) {
+		return
+	}
+
 	p, err := readParams(r)
 	if err != nil {
 		s.badRequest(w, "bad_request", "could not read request body")
@@ -45,6 +51,7 @@ func (s *Server) createCustomer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.emit("customer.create", c)
+	s.remember(idemCustomer, key, c.ID)
 	s.writeCustomer(w, c)
 }
 

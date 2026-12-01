@@ -118,6 +118,7 @@ type Charge struct {
 	Status                   string         `json:"status"`
 	AuthorizeURI             *string        `json:"authorize_uri"`
 	ReturnURI                *string        `json:"return_uri"`
+	RefID                    *string        `json:"ref_id,omitempty"`
 	AuthenticatedBy          *string        `json:"authenticated_by"`
 	AuthorizedAmount         int64          `json:"authorized_amount"`
 	CapturedAmount           int64          `json:"captured_amount"`

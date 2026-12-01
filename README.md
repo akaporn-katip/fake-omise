@@ -100,7 +100,7 @@ defer srv.Close()
 | DELETE | `/customers/{id}` | soft delete |
 | GET/POST | `/customers/{id}/cards` | list, add from token |
 | GET/DELETE | `/customers/{id}/cards/{card}` | retrieve, delete (promotes a new default) |
-| POST/GET | `/charges`, `/charges/{id}` | create, list, retrieve |
+| POST/GET | `/charges`, `/charges/{id}` | create, list, retrieve; `ref_id` or `Idempotency-Key` makes a retry safe |
 | POST | `/charges/{id}/capture` | capture an authorized charge, optionally partially |
 | GET/POST | `/payments/{id}/authorize` | the Authorization Page (no API key needed); `GET` completes the challenge under `-3ds-acs auto` |
 | GET | `/events`, `/events/{id}` | event log with webhook deliveries |
@@ -109,6 +109,29 @@ defer srv.Close()
 
 Authentication is Omise-style Basic auth: any `skey_test_*` or `pkey_test_*` works, live keys are
 rejected.
+
+### Idempotency
+
+Omise's documented mechanism is the **`ref_id` parameter** on `POST /charges`: "Your idempotency
+reference ID, sent as `ref_id` when you create the charge to prevent a retried request from creating a
+second charge" ([charges API](https://docs.omise.co/charges-api)). The fake implements it — a second
+charge with a `ref_id` that has already created one returns that charge instead of creating another,
+and `ref_id` is echoed on the charge object when it was sent:
+
+```bash
+curl -s -u skey_test_x: http://localhost:8080/charges -d ref_id=invoice_4821 \
+  -d amount=4900 -d currency=THB -d "customer=$CUSTOMER"   # charges once, however many times you run it
+```
+
+`POST /charges` and `POST /customers` **also** honour an `Idempotency-Key` header the same way. Omise
+documents no such header, so this is a fake-omise extension, not fidelity: **a biller that relies on
+the header here is unprotected against the real Omise.** Use `ref_id` for a charge you must not
+double-take.
+
+A key is remembered per endpoint, so the same string on `/charges` and `/customers` is two keys, and a
+replay is answered before a `tokn_` in the request is spent. The replay returns the object's *current*
+state rather than a recording of the first response, and a reused key carrying a different body is not
+rejected. `POST /_fake/reset` forgets every key.
 
 ## How the 3DS flow behaves
 
@@ -211,6 +234,8 @@ Emitted keys: `charge.create`, `charge.complete`, `charge.capture`, `customer.cr
 | 0 THB charges | needs the account configured for 3DS validation | always allowed |
 | Fees | real pricing per account | fixed 3.65 % + 7 % VAT |
 | Refunds, transfers, sources, links, disputes, search | exist | not implemented |
+| Idempotency | `ref_id` on a charge, "once per account"; replay semantics undocumented | `ref_id` replays the charge in its current state; a reused key with a different body is not rejected |
+| `Idempotency-Key` header | not documented | honoured on `/charges` and `/customers` as a convenience — it protects you here and nowhere else |
 | Webhook signatures | `Omise-Signature` | none |
 
 Reasoning lives in [`docs/adr/`](./docs/adr) and the vocabulary in [`CONTEXT.md`](./CONTEXT.md).
@@ -222,5 +247,6 @@ go test ./...
 go vet ./...
 ```
 
-`internal/api/api_test.go` covers the 3DS-then-silent flow, single-use tokens, declines, validation
-and enrollment failures, capture, webhooks, card management and pagination.
+`internal/api/api_test.go` covers the 3DS-then-silent flow, single-use tokens, declines after a
+challenge, validation and enrollment failures, both ACS modes, `Idempotency-Key` replay, capture,
+webhooks, card management and pagination.

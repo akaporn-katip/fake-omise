@@ -831,3 +831,221 @@ func TestManualACSIsTheDefault(t *testing.T) {
 		t.Fatalf("charge status = %q, want pending — a manual GET must decide nothing", got)
 	}
 }
+
+// countEvents returns how many events carry a key.
+func (c *client) countEvents(key string) int {
+	c.t.Helper()
+	list, status := c.get("/events?limit=100")
+	if status != http.StatusOK {
+		c.t.Fatalf("list events: status %d", status)
+	}
+	data, _ := list["data"].([]any)
+	n := 0
+	for _, raw := range data {
+		if ev, ok := raw.(map[string]any); ok && ev["key"] == key {
+			n++
+		}
+	}
+	return n
+}
+
+// TestIdempotencyKeyReplaysTheFirstCharge is the guarantee a biller leans on: a
+// retry after a crash between charging and recording it must not take the money
+// twice.
+func TestIdempotencyKeyReplaysTheFirstCharge(t *testing.T) {
+	srv := fakeomise.NewTestServer(t, fakeomise.Options{})
+	c := newClient(t, srv.URL)
+
+	tok := c.createToken("4242424242424242")
+	customer, _ := c.createCustomer(str(t, tok, "id"))
+	form := url.Values{}
+	form.Set("amount", "4900")
+	form.Set("currency", "THB")
+	form.Set("customer", str(t, customer, "id"))
+	header := http.Header{"Idempotency-Key": {"invc_test_000123"}, "X-Fake-3DS": {"off"}}
+
+	first, status := c.chargeWith(form, header)
+	if status != http.StatusOK {
+		t.Fatalf("first charge status = %d: %v", status, first)
+	}
+	second, status := c.chargeWith(form, header)
+	if status != http.StatusOK {
+		t.Fatalf("retry status = %d: %v", status, second)
+	}
+	if str(t, first, "id") != str(t, second, "id") {
+		t.Fatalf("retry made a second charge: %q then %q", str(t, first, "id"), str(t, second, "id"))
+	}
+	if n := c.countEvents("charge.create"); n != 1 {
+		t.Fatalf("charge.create events = %d, want 1", n)
+	}
+
+	list, _ := c.get("/charges")
+	if total := number(t, list, "total"); total != 1 {
+		t.Fatalf("charges created = %d, want 1", total)
+	}
+
+	// A different key is a different charge.
+	third, _ := c.chargeWith(form, http.Header{"Idempotency-Key": {"invc_test_000124"}, "X-Fake-3DS": {"off"}})
+	if str(t, third, "id") == str(t, first, "id") {
+		t.Fatal("a new key must create a new charge")
+	}
+}
+
+// TestIdempotencyKeyReplaysBeforeConsumingTheToken guards the order: the replay
+// must happen before the single-use token is spent, or every retry would come
+// back used_token instead of the original charge.
+func TestIdempotencyKeyReplaysBeforeConsumingTheToken(t *testing.T) {
+	srv := fakeomise.NewTestServer(t, fakeomise.Options{})
+	c := newClient(t, srv.URL)
+
+	tok := c.createToken("4242424242424242")
+	form := url.Values{}
+	form.Set("amount", "1000")
+	form.Set("currency", "THB")
+	form.Set("card", str(t, tok, "id"))
+	header := http.Header{"Idempotency-Key": {"invc_test_000200"}, "X-Fake-3DS": {"off"}}
+
+	first, status := c.chargeWith(form, header)
+	if status != http.StatusOK {
+		t.Fatalf("first charge status = %d: %v", status, first)
+	}
+	second, status := c.chargeWith(form, header)
+	if status != http.StatusOK {
+		t.Fatalf("retry status = %d: %v", status, second)
+	}
+	if str(t, first, "id") != str(t, second, "id") {
+		t.Fatalf("retry made a second charge: %v", second)
+	}
+}
+
+// TestIdempotencyKeyIsScopedPerEndpoint checks that reusing one key across
+// /customers and /charges does not make one replay the other.
+func TestIdempotencyKeyIsScopedPerEndpoint(t *testing.T) {
+	srv := fakeomise.NewTestServer(t, fakeomise.Options{})
+	c := newClient(t, srv.URL)
+
+	tok := c.createToken("4242424242424242")
+	form := url.Values{}
+	form.Set("email", "somchai@example.com")
+	form.Set("card", str(t, tok, "id"))
+	req := func() (map[string]any, int) {
+		r, err := http.NewRequest(http.MethodPost, srv.URL+"/customers", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.SetBasicAuth(testKey, "")
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Idempotency-Key", "shared_key")
+		resp, err := c.hc.Do(r)
+		if err != nil {
+			t.Fatalf("POST /customers: %v", err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		out := map[string]any{}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("decode %q: %v", raw, err)
+		}
+		return out, resp.StatusCode
+	}
+
+	firstCustomer, status := req()
+	if status != http.StatusOK {
+		t.Fatalf("create customer status = %d: %v", status, firstCustomer)
+	}
+	// The retry must not spend the token a second time, and must come back as
+	// the same customer.
+	secondCustomer, status := req()
+	if status != http.StatusOK {
+		t.Fatalf("retry status = %d: %v", status, secondCustomer)
+	}
+	if str(t, firstCustomer, "id") != str(t, secondCustomer, "id") {
+		t.Fatalf("retry made a second customer: %v", secondCustomer)
+	}
+
+	// The same key on /charges is a different key: it must create a charge, and
+	// its own retry must then replay that charge. If the scopes were shared the
+	// key would still point at the customer and every retry would mint another.
+	chargeForm := url.Values{}
+	chargeForm.Set("amount", "1000")
+	chargeForm.Set("currency", "THB")
+	chargeForm.Set("customer", str(t, firstCustomer, "id"))
+	header := http.Header{"Idempotency-Key": {"shared_key"}, "X-Fake-3DS": {"off"}}
+	charge, status := c.chargeWith(chargeForm, header)
+	if status != http.StatusOK {
+		t.Fatalf("charge status = %d: %v", status, charge)
+	}
+	if got := str(t, charge, "object"); got != "charge" {
+		t.Fatalf("object = %q, want charge — the customer's key leaked across endpoints", got)
+	}
+	retry, status := c.chargeWith(chargeForm, header)
+	if status != http.StatusOK {
+		t.Fatalf("charge retry status = %d: %v", status, retry)
+	}
+	if str(t, retry, "id") != str(t, charge, "id") {
+		t.Fatalf("charge retry made a second charge: %q then %q", str(t, charge, "id"), str(t, retry, "id"))
+	}
+	if total := number(t, mustList(t, c, "/charges"), "total"); total != 1 {
+		t.Fatalf("charges created = %d, want 1", total)
+	}
+}
+
+// mustList fetches a list endpoint.
+func mustList(t *testing.T, c *client, path string) map[string]any {
+	t.Helper()
+	list, status := c.get(path)
+	if status != http.StatusOK {
+		t.Fatalf("GET %s: status %d", path, status)
+	}
+	return list
+}
+
+// TestRefIDPreventsASecondCharge covers Omise's own idempotency mechanism: the
+// ref_id parameter, which is echoed back on the charge.
+func TestRefIDPreventsASecondCharge(t *testing.T) {
+	srv := fakeomise.NewTestServer(t, fakeomise.Options{})
+	c := newClient(t, srv.URL)
+
+	tok := c.createToken("4242424242424242")
+	customer, _ := c.createCustomer(str(t, tok, "id"))
+	form := url.Values{}
+	form.Set("amount", "4900")
+	form.Set("currency", "THB")
+	form.Set("customer", str(t, customer, "id"))
+	form.Set("ref_id", "INV-2026-0042")
+	header := http.Header{"X-Fake-3DS": {"off"}}
+
+	first, status := c.chargeWith(form, header)
+	if status != http.StatusOK {
+		t.Fatalf("first charge status = %d: %v", status, first)
+	}
+	if got := str(t, first, "ref_id"); got != "INV-2026-0042" {
+		t.Fatalf("ref_id = %q, want it echoed back", got)
+	}
+	second, status := c.chargeWith(form, header)
+	if status != http.StatusOK {
+		t.Fatalf("retry status = %d: %v", status, second)
+	}
+	if str(t, first, "id") != str(t, second, "id") {
+		t.Fatalf("retry made a second charge: %q then %q", str(t, first, "id"), str(t, second, "id"))
+	}
+	if total := number(t, mustList(t, c, "/charges"), "total"); total != 1 {
+		t.Fatalf("charges created = %d, want 1", total)
+	}
+
+	// A charge created without a ref_id does not carry the field at all.
+	plain := url.Values{}
+	plain.Set("amount", "100")
+	plain.Set("currency", "THB")
+	plain.Set("customer", str(t, customer, "id"))
+	bare, _ := c.chargeWith(plain, header)
+	if _, ok := bare["ref_id"]; ok {
+		t.Fatalf("ref_id should be absent when none was sent: %v", bare["ref_id"])
+	}
+
+	// ref_id survives a round trip through the database.
+	fetched, _ := c.get("/charges/" + str(t, first, "id"))
+	if got := str(t, fetched, "ref_id"); got != "INV-2026-0042" {
+		t.Fatalf("ref_id after reload = %q", got)
+	}
+}

@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS charges (
 	description      TEXT NOT NULL DEFAULT '',
 	metadata         TEXT NOT NULL DEFAULT '{}',
 	return_uri       TEXT NOT NULL DEFAULT '',
+	ref_id           TEXT NOT NULL DEFAULT '',
 	authorize_uri    TEXT NOT NULL DEFAULT '',
 	payment_id       TEXT NOT NULL DEFAULT '',
 	requires_3ds     INTEGER NOT NULL DEFAULT 0,
@@ -110,6 +111,14 @@ CREATE TABLE IF NOT EXISTS events (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_created ON events(created_at);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+	scope      TEXT NOT NULL,
+	key        TEXT NOT NULL,
+	object_id  TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (scope, key)
+);
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
 	id         TEXT PRIMARY KEY,
@@ -157,7 +166,7 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, table := range []string{"tokens", "customers", "cards", "authenticated_fingerprints", "charges", "events", "webhook_deliveries"} {
+	for _, table := range []string{"tokens", "customers", "cards", "authenticated_fingerprints", "charges", "events", "idempotency_keys", "webhook_deliveries"} {
 		if _, err := s.db.Exec("DELETE FROM " + table); err != nil {
 			return err
 		}
@@ -201,6 +210,37 @@ func strPtr(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// ---------------------------------------------------------- idempotency keys
+
+// IdempotentObject returns the identifier a previous request with this
+// Idempotency-Key created, or ErrNotFound if the key is new. Scope is the kind
+// of object the key was used for, so the same key on /charges and /customers
+// does not collide, the way Omise scopes a key to its endpoint.
+func (s *Store) IdempotentObject(scope, key string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var id string
+	err := s.db.QueryRow(`SELECT object_id FROM idempotency_keys WHERE scope = ? AND key = ?`, scope, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// RecordIdempotentObject remembers which object a key produced. The first write
+// wins: a key already recorded keeps pointing at its original object.
+func (s *Store) RecordIdempotentObject(scope, key, objectID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(
+		`INSERT OR IGNORE INTO idempotency_keys (scope, key, object_id, created_at) VALUES (?, ?, ?, ?)`,
+		scope, key, objectID, ts(now()))
+	return err
 }
 
 // ---------------------------------------------------------------- tokens
@@ -659,13 +699,14 @@ func (s *Store) insertCharge(c *omise.Charge) error {
 	}
 	_, err := s.db.Exec(
 		`INSERT INTO charges (id, livemode, status, amount, currency, capture, card_id, customer_id,
-		 description, metadata, return_uri, authorize_uri, payment_id, requires_3ds, authorized, paid,
-		 capturable, authorized_amount, captured_amount, failure_code, failure_message, approval_code,
-		 authenticated_by, ip, transaction_id, created_at, authorized_at, paid_at, expires_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 description, metadata, return_uri, ref_id, authorize_uri, payment_id, requires_3ds, authorized,
+		 paid, capturable, authorized_amount, captured_amount, failure_code, failure_message,
+		 approval_code, authenticated_by, ip, transaction_id, created_at, authorized_at, paid_at,
+		 expires_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.ID, b2i(c.Livemode), c.Status, c.Amount, c.Currency, b2i(c.Capture), cardID, customerID,
 		valueOr(c.Description, ""), omise.EncodeMetadata(c.Metadata), valueOr(c.ReturnURI, ""),
-		valueOr(c.AuthorizeURI, ""), c.PaymentID, b2i(c.Requires3DS), b2i(c.Authorized), b2i(c.Paid),
+		valueOr(c.RefID, ""), valueOr(c.AuthorizeURI, ""), c.PaymentID, b2i(c.Requires3DS), b2i(c.Authorized), b2i(c.Paid),
 		b2i(c.Capturable), c.AuthorizedAmount, c.CapturedAmount, failureCode, failureMessage, approval,
 		authBy, ip, txn, ts(c.CreatedAt.Time), authorizedAt, paidAt, expiresAt,
 	)
@@ -726,7 +767,7 @@ func (s *Store) GetCharge(id string) (*omise.Charge, error) {
 func (s *Store) getCharge(id string) (*omise.Charge, error) {
 	row := s.db.QueryRow(
 		`SELECT id, livemode, status, amount, currency, capture, card_id, customer_id, description,
-		 metadata, return_uri, authorize_uri, payment_id, requires_3ds, authorized, paid, capturable,
+		 metadata, return_uri, ref_id, authorize_uri, payment_id, requires_3ds, authorized, paid, capturable,
 		 authorized_amount, captured_amount, failure_code, failure_message, approval_code,
 		 authenticated_by, ip, transaction_id, created_at, authorized_at, paid_at, expires_at
 		 FROM charges WHERE id=?`, id)
@@ -738,11 +779,12 @@ func scanCharge(row scannable) (*omise.Charge, error) {
 		c                                                                             omise.Charge
 		livemode, capture, req3ds, authorized, paid, capturable                       int
 		cardID, customerID, description, metadata, returnURI, authorizeURI, paymentID string
+		refID                                                                         string
 		failureCode, failureMessage, approval, authBy, ip, txn, created               string
 		authorizedAt, paidAt, expiresAt                                               string
 	)
 	err := row.Scan(&c.ID, &livemode, &c.Status, &c.Amount, &c.Currency, &capture, &cardID,
-		&customerID, &description, &metadata, &returnURI, &authorizeURI, &paymentID, &req3ds,
+		&customerID, &description, &metadata, &returnURI, &refID, &authorizeURI, &paymentID, &req3ds,
 		&authorized, &paid, &capturable, &c.AuthorizedAmount, &c.CapturedAmount, &failureCode,
 		&failureMessage, &approval, &authBy, &ip, &txn, &created, &authorizedAt, &paidAt, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -761,6 +803,7 @@ func scanCharge(row scannable) (*omise.Charge, error) {
 	c.Description = strPtr(description)
 	c.Metadata = omise.Metadata(metadata)
 	c.ReturnURI = strPtr(returnURI)
+	c.RefID = strPtr(refID)
 	c.AuthorizeURI = strPtr(authorizeURI)
 	c.PaymentID = paymentID
 	c.FailureCode = strPtr(failureCode)
@@ -787,7 +830,7 @@ func (s *Store) ListCharges() ([]*omise.Charge, error) {
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(
 		`SELECT id, livemode, status, amount, currency, capture, card_id, customer_id, description,
-		 metadata, return_uri, authorize_uri, payment_id, requires_3ds, authorized, paid, capturable,
+		 metadata, return_uri, ref_id, authorize_uri, payment_id, requires_3ds, authorized, paid, capturable,
 		 authorized_amount, captured_amount, failure_code, failure_message, approval_code,
 		 authenticated_by, ip, transaction_id, created_at, authorized_at, paid_at, expires_at
 		 FROM charges ORDER BY created_at`)
@@ -938,7 +981,7 @@ func (s *Store) GetChargeByPaymentID(paymentID string) (*omise.Charge, error) {
 	defer s.mu.Unlock()
 	row := s.db.QueryRow(
 		`SELECT id, livemode, status, amount, currency, capture, card_id, customer_id, description,
-		 metadata, return_uri, authorize_uri, payment_id, requires_3ds, authorized, paid, capturable,
+		 metadata, return_uri, ref_id, authorize_uri, payment_id, requires_3ds, authorized, paid, capturable,
 		 authorized_amount, captured_amount, failure_code, failure_message, approval_code,
 		 authenticated_by, ip, transaction_id, created_at, authorized_at, paid_at, expires_at
 		 FROM charges WHERE payment_id=?`, paymentID)

@@ -48,6 +48,17 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 		s.badRequest(w, "bad_request", "could not read request body")
 		return
 	}
+	refID, _ := p.str("ref_id")
+
+	// A retry carrying the ref_id (or Idempotency-Key) of an earlier charge is
+	// answered with that charge, before anything below can consume its token a
+	// second time or move any money.
+	key := chargeIdempotencyKey(refID, r)
+	defer s.lockIdempotent(key)()
+	if s.replayCharge(w, key) {
+		return
+	}
+
 	amount, ok, err := p.int64("amount")
 	if !ok {
 		s.badRequest(w, "invalid_charge", "amount is required")
@@ -96,6 +107,9 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 	if returnURI != "" {
 		c.ReturnURI = &returnURI
 	}
+	if refID != "" {
+		c.RefID = &refID
+	}
 	if ip != "" {
 		c.IP = &ip
 	}
@@ -124,6 +138,7 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	s.remember(idemCharge, key, c.ID)
 	writeJSON(w, http.StatusOK, s.renderCharge(c))
 }
 
