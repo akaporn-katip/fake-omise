@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akaporn-katip/fake-omise/internal/fakeomise"
+	"github.com/akaporn-katip/fake-omise/fakeomise"
 )
 
 const testKey = "skey_test_4xs8breq3htbkj03d2x"

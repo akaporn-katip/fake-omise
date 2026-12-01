@@ -84,12 +84,18 @@ docker run --rm -p 8080:8080 ghcr.io/akaporn-katip/fake-omise:v0.1.0
 
 ## Embedded in Go tests
 
+The `fakeomise` package is importable from any module, so a merchant's own test suite can run its
+gateway adapter against the fake in-process:
+
 ```go
+import "github.com/akaporn-katip/fake-omise/fakeomise"
+
 srv := fakeomise.NewTestServer(t, fakeomise.Options{}) // fresh SQLite per test, closed automatically
-defer srv.Close()
 
 // point your client at srv.URL
 ```
+
+`Options` mirrors the flags: `ThreeDS`, `ACS`, `WebhookURL`, `BaseURL`, `DBPath`, `Logger`.
 
 ## Endpoints
 
