@@ -186,16 +186,22 @@ func (s *Server) completeAuthorization(c *omise.Charge, success bool) error {
 	}
 	now := omise.NewTimestamp(time.Now())
 
-	// Some test cards always fail the challenge, no matter what the cardholder enters.
-	if !success || card.ThreeDSBehavior == string(omise.ThreeDSValidationFail) {
-		code := "payment_rejected"
-		message := "3DS authentication failed"
-		if !success {
-			message = "3DS authentication was declined by the cardholder"
-		}
+	// Three ways a completed challenge still ends in a failed charge: the
+	// cardholder declined, the card always fails validation, or the card
+	// authenticates fine and is then declined by the issuer (docs/adr/0005).
+	failureCode, failureMessage := "", ""
+	switch {
+	case !success:
+		failureCode, failureMessage = "payment_rejected", "3DS authentication was declined by the cardholder"
+	case card.ThreeDSBehavior == string(omise.ThreeDSValidationFail):
+		failureCode, failureMessage = "payment_rejected", "3DS authentication failed"
+	case card.DeclineCode != "":
+		failureCode, failureMessage = card.DeclineCode, declineMessage(card.DeclineCode)
+	}
+	if failureCode != "" {
 		c.Status = omise.StatusFailed
-		c.FailureCode = &code
-		c.FailureMessage = &message
+		c.FailureCode = &failureCode
+		c.FailureMessage = &failureMessage
 		c.Authorized = false
 		c.Paid = false
 		c.Capturable = false

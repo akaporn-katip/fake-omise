@@ -16,5 +16,8 @@ would mean the same physical card needs a fresh challenge every time the merchan
 - Tests that share a database can see authentication bleed across customers that use the same test
   card number. The embedded server avoids this by using a fresh database per test, and
   `POST /_fake/reset` clears it.
+- A fingerprint is recorded only when a charge actually succeeds. A card that passes its challenge
+  and is then declined by the issuer stays unauthenticated, so the retry is challenged again
+  (see [ADR-0005](./0005-a-decline-happens-after-the-challenge.md)).
 - The fingerprint is derived at tokenization and never recomputed from a number stored on disk; the
   fake keeps no PAN.

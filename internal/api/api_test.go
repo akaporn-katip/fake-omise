@@ -150,6 +150,38 @@ func (c *client) charge(form url.Values) (map[string]any, int) {
 	return c.post("/charges", form)
 }
 
+// chargeWith posts a charge with extra request headers, e.g. X-Fake-3DS.
+func (c *client) chargeWith(form url.Values, header http.Header) (map[string]any, int) {
+	c.t.Helper()
+	req, err := http.NewRequest(http.MethodPost, c.base+"/charges", strings.NewReader(form.Encode()))
+	if err != nil {
+		c.t.Fatalf("new request: %v", err)
+	}
+	req.SetBasicAuth(testKey, "")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		c.t.Fatalf("POST /charges: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatalf("read body: %v", err)
+	}
+	out := map[string]any{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			c.t.Fatalf("decode %q: %v", raw, err)
+		}
+	}
+	return out, resp.StatusCode
+}
+
 // authorize finishes a pending charge's 3DS challenge headlessly.
 func (c *client) authorize(chargeID, outcome string) map[string]any {
 	c.t.Helper()
@@ -306,7 +338,52 @@ func TestTokenIsSingleUse(t *testing.T) {
 	}
 }
 
-func TestDeclinedCardFailsAtCreation(t *testing.T) {
+// TestDeclinedCardDeclinesAfterTheChallenge pins the journey Omise's test
+// account walks for a decline card: it is enrolled in 3DS, so the cardholder is
+// sent to the issuer first and the charge only fails once the challenge is over.
+func TestDeclinedCardDeclinesAfterTheChallenge(t *testing.T) {
+	srv := fakeomise.NewTestServer(t, fakeomise.Options{})
+	c := newClient(t, srv.URL)
+
+	tok := c.createToken("4111111111140011")
+	customer, _ := c.createCustomer(str(t, tok, "id"))
+	form := url.Values{}
+	form.Set("amount", "5000")
+	form.Set("currency", "THB")
+	form.Set("customer", str(t, customer, "id"))
+	form.Set("return_uri", "https://merchant.example/complete")
+	charge, status := c.charge(form)
+	if status != http.StatusOK {
+		t.Fatalf("charge status = %d: %v", status, charge)
+	}
+	if got := str(t, charge, "status"); got != "pending" {
+		t.Fatalf("status = %q, want pending — a decline card still enrols in 3DS", got)
+	}
+	if charge["authorize_uri"] == nil {
+		t.Fatal("decline card should have been sent to 3DS")
+	}
+
+	done := c.authorize(str(t, charge, "id"), "success")
+	if got := str(t, done, "status"); got != "failed" {
+		t.Fatalf("status after the challenge = %q, want failed", got)
+	}
+	if got := str(t, done, "failure_code"); got != "insufficient_fund" {
+		t.Fatalf("failure_code = %q, want insufficient_fund", got)
+	}
+	if boolean(t, done, "authorized") {
+		t.Fatal("a declined charge must not be authorized")
+	}
+
+	// The card was never put on file, so the retry walks the same journey.
+	again, _ := c.charge(form)
+	if got := str(t, again, "status"); got != "pending" {
+		t.Fatalf("retry status = %q, want pending (the decline did not authenticate the card)", got)
+	}
+}
+
+// TestDeclinedCardWithoutThreeDSFailsAtCreation covers the other half: with no
+// challenge in the way, the decline lands at creation as it always did.
+func TestDeclinedCardWithoutThreeDSFailsAtCreation(t *testing.T) {
 	srv := fakeomise.NewTestServer(t, fakeomise.Options{})
 	c := newClient(t, srv.URL)
 
@@ -315,7 +392,7 @@ func TestDeclinedCardFailsAtCreation(t *testing.T) {
 	form.Set("amount", "5000")
 	form.Set("currency", "THB")
 	form.Set("card", str(t, tok, "id"))
-	charge, status := c.charge(form)
+	charge, status := c.chargeWith(form, http.Header{"X-Fake-3DS": {"off"}})
 	if status != http.StatusOK {
 		t.Fatalf("charge status = %d: %v", status, charge)
 	}
@@ -326,7 +403,7 @@ func TestDeclinedCardFailsAtCreation(t *testing.T) {
 		t.Fatalf("failure_code = %q, want insufficient_fund", got)
 	}
 	if charge["authorize_uri"] != nil {
-		t.Fatal("declined card should not be sent to 3DS")
+		t.Fatal("no challenge was asked for, so there should be no authorize_uri")
 	}
 }
 

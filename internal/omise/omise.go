@@ -136,9 +136,11 @@ const (
 
 // TestCard mirrors Omise's documented test cards: https://docs.omise.co/api-testing
 type TestCard struct {
-	Number      string
-	Brand       string
-	DeclineCode string // failure_code the charge fails with at creation, if any
+	Number string
+	Brand  string
+	// DeclineCode is the failure_code the charge fails with. An enrolled card
+	// declines only once its 3DS challenge is over; see docs/adr/0005.
+	DeclineCode string
 	ThreeDS     ThreeDSBehavior
 }
 
@@ -155,34 +157,35 @@ var testCards = []TestCard{
 	{Number: "36021042000004", Brand: "Diners", ThreeDS: ThreeDSChallenge},
 	{Number: "6250947000000006", Brand: "UnionPay", ThreeDS: ThreeDSChallenge},
 
-	// Cards that fail at creation with a specific failure_code.
-	{Number: "4111111111140011", Brand: "Visa", DeclineCode: "insufficient_fund"},
-	{Number: "5555551111110011", Brand: "Mastercard", DeclineCode: "insufficient_fund"},
-	{Number: "3530111111190011", Brand: "JCB", DeclineCode: "insufficient_fund"},
-	{Number: "6250947000000014", Brand: "UnionPay", DeclineCode: "insufficient_fund"},
-	{Number: "4111111111130012", Brand: "Visa", DeclineCode: "stolen_or_lost_card"},
-	{Number: "5555551111100012", Brand: "Mastercard", DeclineCode: "stolen_or_lost_card"},
-	{Number: "3530111111180012", Brand: "JCB", DeclineCode: "stolen_or_lost_card"},
-	{Number: "6250947000000022", Brand: "UnionPay", DeclineCode: "stolen_or_lost_card"},
-	{Number: "4111111111120013", Brand: "Visa", DeclineCode: "failed_processing"},
-	{Number: "5555551111190013", Brand: "Mastercard", DeclineCode: "failed_processing"},
-	{Number: "3530111111170013", Brand: "JCB", DeclineCode: "failed_processing"},
-	{Number: "377138160000009", Brand: "Amex", DeclineCode: "failed_processing"},
-	{Number: "6447032400001111005", Brand: "Discover", DeclineCode: "failed_processing"},
-	{Number: "36021042111108", Brand: "Diners", DeclineCode: "failed_processing"},
-	{Number: "6250947000000030", Brand: "UnionPay", DeclineCode: "failed_processing"},
-	{Number: "4111111111110014", Brand: "Visa", DeclineCode: "payment_rejected"},
-	{Number: "5555551111180014", Brand: "Mastercard", DeclineCode: "payment_rejected"},
-	{Number: "3530111111160014", Brand: "JCB", DeclineCode: "payment_rejected"},
-	{Number: "6250947000000048", Brand: "UnionPay", DeclineCode: "payment_rejected"},
-	{Number: "4111111111190016", Brand: "Visa", DeclineCode: "failed_fraud_check"},
-	{Number: "5555551111160016", Brand: "Mastercard", DeclineCode: "failed_fraud_check"},
-	{Number: "3530111111140016", Brand: "JCB", DeclineCode: "failed_fraud_check"},
-	{Number: "6250947000000055", Brand: "UnionPay", DeclineCode: "failed_fraud_check"},
-	{Number: "4111111111180017", Brand: "Visa", DeclineCode: "invalid_account_number"},
-	{Number: "5555551111150017", Brand: "Mastercard", DeclineCode: "invalid_account_number"},
-	{Number: "3530111111130017", Brand: "JCB", DeclineCode: "invalid_account_number"},
-	{Number: "6250947000000063", Brand: "UnionPay", DeclineCode: "invalid_account_number"},
+	// Cards that fail with a specific failure_code. They are enrolled in 3DS, so
+	// the challenge comes first and the decline lands when it completes.
+	{Number: "4111111111140011", Brand: "Visa", DeclineCode: "insufficient_fund", ThreeDS: ThreeDSChallenge},
+	{Number: "5555551111110011", Brand: "Mastercard", DeclineCode: "insufficient_fund", ThreeDS: ThreeDSChallenge},
+	{Number: "3530111111190011", Brand: "JCB", DeclineCode: "insufficient_fund", ThreeDS: ThreeDSChallenge},
+	{Number: "6250947000000014", Brand: "UnionPay", DeclineCode: "insufficient_fund", ThreeDS: ThreeDSChallenge},
+	{Number: "4111111111130012", Brand: "Visa", DeclineCode: "stolen_or_lost_card", ThreeDS: ThreeDSChallenge},
+	{Number: "5555551111100012", Brand: "Mastercard", DeclineCode: "stolen_or_lost_card", ThreeDS: ThreeDSChallenge},
+	{Number: "3530111111180012", Brand: "JCB", DeclineCode: "stolen_or_lost_card", ThreeDS: ThreeDSChallenge},
+	{Number: "6250947000000022", Brand: "UnionPay", DeclineCode: "stolen_or_lost_card", ThreeDS: ThreeDSChallenge},
+	{Number: "4111111111120013", Brand: "Visa", DeclineCode: "failed_processing", ThreeDS: ThreeDSChallenge},
+	{Number: "5555551111190013", Brand: "Mastercard", DeclineCode: "failed_processing", ThreeDS: ThreeDSChallenge},
+	{Number: "3530111111170013", Brand: "JCB", DeclineCode: "failed_processing", ThreeDS: ThreeDSChallenge},
+	{Number: "377138160000009", Brand: "Amex", DeclineCode: "failed_processing", ThreeDS: ThreeDSChallenge},
+	{Number: "6447032400001111005", Brand: "Discover", DeclineCode: "failed_processing", ThreeDS: ThreeDSChallenge},
+	{Number: "36021042111108", Brand: "Diners", DeclineCode: "failed_processing", ThreeDS: ThreeDSChallenge},
+	{Number: "6250947000000030", Brand: "UnionPay", DeclineCode: "failed_processing", ThreeDS: ThreeDSChallenge},
+	{Number: "4111111111110014", Brand: "Visa", DeclineCode: "payment_rejected", ThreeDS: ThreeDSChallenge},
+	{Number: "5555551111180014", Brand: "Mastercard", DeclineCode: "payment_rejected", ThreeDS: ThreeDSChallenge},
+	{Number: "3530111111160014", Brand: "JCB", DeclineCode: "payment_rejected", ThreeDS: ThreeDSChallenge},
+	{Number: "6250947000000048", Brand: "UnionPay", DeclineCode: "payment_rejected", ThreeDS: ThreeDSChallenge},
+	{Number: "4111111111190016", Brand: "Visa", DeclineCode: "failed_fraud_check", ThreeDS: ThreeDSChallenge},
+	{Number: "5555551111160016", Brand: "Mastercard", DeclineCode: "failed_fraud_check", ThreeDS: ThreeDSChallenge},
+	{Number: "3530111111140016", Brand: "JCB", DeclineCode: "failed_fraud_check", ThreeDS: ThreeDSChallenge},
+	{Number: "6250947000000055", Brand: "UnionPay", DeclineCode: "failed_fraud_check", ThreeDS: ThreeDSChallenge},
+	{Number: "4111111111180017", Brand: "Visa", DeclineCode: "invalid_account_number", ThreeDS: ThreeDSChallenge},
+	{Number: "5555551111150017", Brand: "Mastercard", DeclineCode: "invalid_account_number", ThreeDS: ThreeDSChallenge},
+	{Number: "3530111111130017", Brand: "JCB", DeclineCode: "invalid_account_number", ThreeDS: ThreeDSChallenge},
+	{Number: "6250947000000063", Brand: "UnionPay", DeclineCode: "invalid_account_number", ThreeDS: ThreeDSChallenge},
 
 	// Cards that fail the 3DS challenge itself.
 	{Number: "4111111111150002", Brand: "Visa", ThreeDS: ThreeDSEnrollmentFail},

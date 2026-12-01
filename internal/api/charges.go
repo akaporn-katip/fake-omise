@@ -105,15 +105,18 @@ func (s *Server) createCharge(w http.ResponseWriter, r *http.Request) {
 
 	required, frictionless := s.threeDSRequired(card, amount, r)
 
+	// Order matters. A card that is enrolled in 3DS goes to the issuer first and
+	// only declines once the challenge is over (see docs/adr/0005), so the
+	// challenge cases are tested before the decline code.
 	switch {
-	case card.DeclineCode != "":
-		err = s.failCharge(c, card.DeclineCode, declineMessage(card.DeclineCode))
 	case required && card.ThreeDSBehavior == string(omise.ThreeDSEnrollmentFail):
 		err = s.failCharge(c, "payment_rejected", "3DS enrollment failed")
 	case required && returnURI == "":
 		err = s.failCharge(c, "payment_rejected", "3DS enrollment failed: return_uri is required")
 	case required:
 		err = s.startAuthorization(c, r)
+	case card.DeclineCode != "":
+		err = s.failCharge(c, card.DeclineCode, declineMessage(card.DeclineCode))
 	default:
 		err = s.settleCharge(c, frictionless)
 	}

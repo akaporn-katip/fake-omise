@@ -115,7 +115,9 @@ rejected.
 1. `POST /charges` for a card whose fingerprint has not been authenticated →
    `status: "pending"`, `authorize_uri`, `expires_at` (one hour).
 2. The cardholder opens `authorize_uri`, enters any OTP, and chooses **Authenticate** or **Decline**.
-3. The fake marks the charge, records the fingerprint as authenticated, and redirects to `return_uri`.
+3. The fake marks the charge and redirects to `return_uri`. A charge that *succeeded* also records
+   its card's fingerprint as authenticated; one that failed — the cardholder declined, the card
+   fails validation, or the issuer declined it — does not, so the retry is challenged again.
 4. `GET /charges/{id}` returns the truth — the redirect itself never decides anything.
 
 A challenge is *not* issued when the card's fingerprint is already authenticated, which is what makes
@@ -148,17 +150,23 @@ The documented Omise test numbers behave the same way here (`https://docs.omise.
 | Card | Result |
 | --- | --- |
 | `4242 4242 4242 4242`, `4111 1111 1111 1111`, `5555 5555 5555 4444`, … | successful charge, 3DS challenge |
-| `4111 1111 1114 0011` | `insufficient_fund` at creation |
-| `4111 1111 1113 0012` | `stolen_or_lost_card` |
-| `4111 1111 1112 0013` | `failed_processing` |
-| `4111 1111 1111 0014` | `payment_rejected` |
-| `4111 1111 1119 0016` | `failed_fraud_check` |
-| `4111 1111 1118 0017` | `invalid_account_number` |
+| `4111 1111 1114 0011` | 3DS challenge, then `insufficient_fund` |
+| `4111 1111 1113 0012` | 3DS challenge, then `stolen_or_lost_card` |
+| `4111 1111 1112 0013` | 3DS challenge, then `failed_processing` |
+| `4111 1111 1111 0014` | 3DS challenge, then `payment_rejected` |
+| `4111 1111 1119 0016` | 3DS challenge, then `failed_fraud_check` |
+| `4111 1111 1118 0017` | 3DS challenge, then `invalid_account_number` |
 | `4111 1111 1115 0002` | 3DS *enrollment* failure — the charge fails at creation |
 | `4111 1111 1114 0003` | 3DS *validation* failure — the challenge always fails |
 
 Any other 12–19 digit number is treated as a successful card. A missing `return_uri` on a charge that
 needs 3DS fails with `payment_rejected`, as Omise does.
+
+The decline cards are *enrolled* in 3DS, so like Omise they are challenged first and fail when the
+challenge completes — the failure shows up on `charge.complete`, not on `charge.create`. Send
+`X-Fake-3DS: off` (or run with `-3ds off`) to see them fail at creation instead. A declined charge
+does not put its card on file, so the retry is challenged again
+([ADR-0005](./docs/adr/0005-a-decline-happens-after-the-challenge.md)).
 
 ## Using the real SDKs
 
