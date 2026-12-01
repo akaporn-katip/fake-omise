@@ -117,6 +117,18 @@ func (s *Server) authorizationPage(w http.ResponseWriter, r *http.Request) {
 		view.Brand = card.Brand
 	}
 
+	// In auto mode the page stands in for Omise's test ACS, which posts its own
+	// form: a plain GET completes the challenge and redirects to return_uri so
+	// that a browser-driven test needs nobody to click anything.
+	if c.Status == omise.StatusPending && s.Config.ACS == ACSAuto {
+		if err := s.completeAuthorization(c, true); err != nil {
+			s.internal(w, err)
+			return
+		}
+		s.redirectAfterAuthorization(w, r, c)
+		return
+	}
+
 	switch c.Status {
 	case omise.StatusPending:
 	case omise.StatusFailed:
@@ -150,6 +162,12 @@ func (s *Server) submitAuthorization(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	s.redirectAfterAuthorization(w, r, c)
+}
+
+// redirectAfterAuthorization sends the browser back to the merchant, or to the
+// Authorization Page's own result when the charge has no return_uri.
+func (s *Server) redirectAfterAuthorization(w http.ResponseWriter, r *http.Request, c *omise.Charge) {
 	if uri := valueOr(c.ReturnURI, ""); uri != "" {
 		http.Redirect(w, r, uri, http.StatusSeeOther)
 		return

@@ -16,6 +16,9 @@ import (
 type Options struct {
 	// ThreeDS is "always" (default), "zero_amount" or "off".
 	ThreeDS string
+	// ACS is "manual" (default) or "auto": whether the Authorization Page waits
+	// for a cardholder to click or completes the challenge on a plain GET.
+	ACS string
 	// WebhookURL receives event notifications.
 	WebhookURL string
 	// BaseURL overrides the origin used in authorize_uri.
@@ -54,6 +57,7 @@ func New(opts Options) (*Server, error) {
 	}
 	handler := api.New(st, api.Config{
 		ThreeDS:    opts.ThreeDS,
+		ACS:        opts.ACS,
 		WebhookURL: opts.WebhookURL,
 		BaseURL:    opts.BaseURL,
 		Logger:     opts.Logger,

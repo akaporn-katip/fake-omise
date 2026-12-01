@@ -642,3 +642,115 @@ func TestListChargesPaginates(t *testing.T) {
 		t.Fatalf("limit = %d, want 2", got)
 	}
 }
+
+// noRedirectClient follows nothing, so a test can inspect a 303 itself.
+func noRedirectClient() *http.Client {
+	return &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// TestAutoACSCompletesOnGet covers -3ds-acs auto: a plain GET of authorize_uri,
+// with nobody clicking, settles the charge and sends the browser to return_uri.
+func TestAutoACSCompletesOnGet(t *testing.T) {
+	srv := fakeomise.NewTestServer(t, fakeomise.Options{ACS: "auto"})
+	c := newClient(t, srv.URL)
+
+	tok := c.createToken("4242424242424242")
+	customer, _ := c.createCustomer(str(t, tok, "id"))
+	form := url.Values{}
+	form.Set("amount", "4900")
+	form.Set("currency", "THB")
+	form.Set("customer", str(t, customer, "id"))
+	form.Set("return_uri", "https://merchant.example/orders/7/complete")
+	charge, status := c.charge(form)
+	if status != http.StatusOK {
+		t.Fatalf("charge status = %d: %v", status, charge)
+	}
+	if got := str(t, charge, "status"); got != "pending" {
+		t.Fatalf("status = %q, want pending", got)
+	}
+
+	resp, err := noRedirectClient().Get(str(t, charge, "authorize_uri"))
+	if err != nil {
+		t.Fatalf("get authorize_uri: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("GET authorize_uri status = %d, want 303", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Location"); got != "https://merchant.example/orders/7/complete" {
+		t.Fatalf("redirect = %q, want the return_uri", got)
+	}
+
+	final, _ := c.get("/charges/" + str(t, charge, "id"))
+	if got := str(t, final, "status"); got != "successful" {
+		t.Fatalf("charge status = %q, want successful", got)
+	}
+	if got := str(t, final, "authenticated_by"); got != "3DS" {
+		t.Fatalf("authenticated_by = %q, want 3DS", got)
+	}
+}
+
+// TestAutoACSStillHonoursCardOutcome proves auto mode does not force success:
+// a card that always fails validation still fails, and still comes back.
+func TestAutoACSStillHonoursCardOutcome(t *testing.T) {
+	srv := fakeomise.NewTestServer(t, fakeomise.Options{ACS: "auto"})
+	c := newClient(t, srv.URL)
+
+	tok := c.createToken("4111111111140003")
+	customer, _ := c.createCustomer(str(t, tok, "id"))
+	form := url.Values{}
+	form.Set("amount", "4900")
+	form.Set("currency", "THB")
+	form.Set("customer", str(t, customer, "id"))
+	form.Set("return_uri", "https://merchant.example/orders/8/complete")
+	charge, _ := c.charge(form)
+
+	resp, err := noRedirectClient().Get(str(t, charge, "authorize_uri"))
+	if err != nil {
+		t.Fatalf("get authorize_uri: %v", err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Location"); got != "https://merchant.example/orders/8/complete" {
+		t.Fatalf("redirect = %q, want the return_uri even on failure", got)
+	}
+
+	final, _ := c.get("/charges/" + str(t, charge, "id"))
+	if got := str(t, final, "status"); got != "failed" {
+		t.Fatalf("charge status = %q, want failed", got)
+	}
+	if got := str(t, final, "failure_code"); got != "payment_rejected" {
+		t.Fatalf("failure_code = %q, want payment_rejected", got)
+	}
+}
+
+// TestManualACSIsTheDefault guards the default: a GET renders a page to click
+// and changes nothing about the charge.
+func TestManualACSIsTheDefault(t *testing.T) {
+	srv := fakeomise.NewTestServer(t, fakeomise.Options{})
+	c := newClient(t, srv.URL)
+
+	tok := c.createToken("4242424242424242")
+	customer, _ := c.createCustomer(str(t, tok, "id"))
+	form := url.Values{}
+	form.Set("amount", "4900")
+	form.Set("currency", "THB")
+	form.Set("customer", str(t, customer, "id"))
+	form.Set("return_uri", "https://merchant.example/orders/9/complete")
+	charge, _ := c.charge(form)
+
+	page, status, _ := c.rawDo(http.MethodGet, strings.TrimPrefix(str(t, charge, "authorize_uri"), srv.URL), nil)
+	if status != http.StatusOK {
+		t.Fatalf("authorization page status = %d, want 200", status)
+	}
+	if !strings.Contains(string(page), "<form") {
+		t.Fatalf("manual page lost its form: %s", page)
+	}
+
+	final, _ := c.get("/charges/" + str(t, charge, "id"))
+	if got := str(t, final, "status"); got != "pending" {
+		t.Fatalf("charge status = %q, want pending — a manual GET must decide nothing", got)
+	}
+}

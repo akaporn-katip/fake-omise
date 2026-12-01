@@ -23,10 +23,22 @@ const (
 	ThreeDSOff        = "off"
 )
 
+// ACS modes decide who completes a 3-D Secure challenge.
+const (
+	// ACSManual serves the Authorization Page for a person to click.
+	ACSManual = "manual"
+	// ACSAuto completes the challenge on the first GET of authorize_uri and
+	// redirects straight to return_uri, the way Omise's test ACS auto-posts.
+	ACSAuto = "auto"
+)
+
 // Config tunes the fake's behaviour.
 type Config struct {
 	// ThreeDS controls when a charge needs a 3-D Secure challenge.
 	ThreeDS string
+	// ACS is "manual" (default) or "auto": whether the Authorization Page waits
+	// for a cardholder or completes the challenge by itself.
+	ACS string
 	// WebhookURL receives event notifications. Empty disables delivery.
 	WebhookURL string
 	// BaseURL overrides the origin used to build authorize_uri. When empty the
@@ -48,6 +60,9 @@ type Server struct {
 func New(st *store.Store, cfg Config) *Server {
 	if cfg.ThreeDS == "" {
 		cfg.ThreeDS = ThreeDSAlways
+	}
+	if cfg.ACS == "" {
+		cfg.ACS = ACSManual
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = log.New(discard{}, "", 0)

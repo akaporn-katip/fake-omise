@@ -22,6 +22,7 @@ func main() {
 	addr := flag.String("addr", ":8080", "address to listen on")
 	dbPath := flag.String("db", "fake-omise.db", "path to the SQLite database")
 	threeDS := flag.String("3ds", api.ThreeDSAlways, "when to require 3-D Secure: always, zero_amount or off")
+	acs := flag.String("3ds-acs", api.ACSManual, "who completes a 3-D Secure challenge: manual (a person clicks the page) or auto (a GET of authorize_uri completes it)")
 	webhookURL := flag.String("webhook", "", "URL to deliver event webhooks to (optional)")
 	baseURL := flag.String("base-url", "", "public base URL used in authorize_uri (optional)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -36,6 +37,10 @@ func main() {
 		log.Fatalf("invalid -3ds value %q: want always, zero_amount or off", *threeDS)
 	}
 
+	if *acs != api.ACSManual && *acs != api.ACSAuto {
+		log.Fatalf("invalid -3ds-acs value %q: want manual or auto", *acs)
+	}
+
 	st, err := store.Open(*dbPath)
 	if err != nil {
 		log.Fatalf("open database: %v", err)
@@ -45,6 +50,7 @@ func main() {
 	logger := log.New(os.Stderr, "fake-omise ", log.LstdFlags)
 	server := api.New(st, api.Config{
 		ThreeDS:    *threeDS,
+		ACS:        *acs,
 		WebhookURL: *webhookURL,
 		BaseURL:    *baseURL,
 		Logger:     logger,
@@ -57,7 +63,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Printf("%s listening on %s (db=%s, 3ds=%s, webhook=%s)", version, *addr, *dbPath, *threeDS, orNone(*webhookURL))
+		logger.Printf("%s listening on %s (db=%s, 3ds=%s, 3ds-acs=%s, webhook=%s)", version, *addr, *dbPath, *threeDS, *acs, orNone(*webhookURL))
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Fatalf("listen: %v", err)
 		}

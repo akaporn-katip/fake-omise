@@ -60,6 +60,7 @@ curl -s -u skey_test_4xs8breq3htbkj03d2x: -X POST \
 | `-addr` | `:8080` | listen address |
 | `-db` | `fake-omise.db` | SQLite file (`:memory:` works) |
 | `-3ds` | `always` | `always`, `zero_amount` or `off` — when a challenge is required |
+| `-3ds-acs` | `manual` | `manual` (a person clicks the page) or `auto` (a `GET` of `authorize_uri` completes the challenge) |
 | `-webhook` | none | URL that receives event webhooks |
 | `-base-url` | request host | origin used to build `authorize_uri` |
 
@@ -101,7 +102,7 @@ defer srv.Close()
 | GET/DELETE | `/customers/{id}/cards/{card}` | retrieve, delete (promotes a new default) |
 | POST/GET | `/charges`, `/charges/{id}` | create, list, retrieve |
 | POST | `/charges/{id}/capture` | capture an authorized charge, optionally partially |
-| GET/POST | `/payments/{id}/authorize` | the Authorization Page (no API key needed) |
+| GET/POST | `/payments/{id}/authorize` | the Authorization Page (no API key needed); `GET` completes the challenge under `-3ds-acs auto` |
 | GET | `/events`, `/events/{id}` | event log with webhook deliveries |
 | POST | `/_fake/charges/{id}/authorize` | headless 3DS completion |
 | POST | `/_fake/reset` | wipe every object |
@@ -119,6 +120,18 @@ rejected.
 
 A challenge is *not* issued when the card's fingerprint is already authenticated, which is what makes
 merchant-initiated charges silent.
+
+### Letting the page finish by itself
+
+Omise's test account auto-posts its ACS page, so a browser sent to `authorize_uri` returns to
+`return_uri` with nobody clicking. Start the fake with `-3ds-acs auto` to behave the same way: the
+first `GET` of a pending charge's `authorize_uri` completes the challenge and answers `303` to
+`return_uri`. This is what a Playwright or Cypress suite wants; `manual` remains the default so the
+clickable page — and the **Decline** button — stay.
+
+`auto` does not force success: a card that fails validation still fails, and the browser is still
+sent back to `return_uri`. To make the *cardholder* decline in either mode, use
+`POST /_fake/charges/{id}/authorize` with `outcome=fail`.
 
 ### Forcing an outcome
 
